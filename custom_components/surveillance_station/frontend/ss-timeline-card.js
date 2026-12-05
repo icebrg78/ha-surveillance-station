@@ -37,7 +37,7 @@
  */
 
 const CARD_TAG = "ss-timeline-card";
-const CARD_VERSION = "0.25.0-icepro.4";
+const CARD_VERSION = "0.25.0-icepro.5";
 // What this card shares with the time-lapse card, loaded as that card is:
 // with this card's version, so a release never runs against a stale cached copy.
 const {
@@ -2425,6 +2425,7 @@ class SSTimelineCard extends HTMLElement {
     this._hover = $(".hover");
     this._rangeEl = $(".range");
     this._range = null;
+    this._dragScroll($(".cams"));
     this._evList = $(".ev-list");
     this._evItemsEl = $(".ev-items");
     this._evFoot = $(".ev-foot");
@@ -2568,6 +2569,39 @@ class SSTimelineCard extends HTMLElement {
       this._camColors = new Map(this._cameras.map((c, i) => [c.id, CAM_COLORS[i % CAM_COLORS.length]]));
     }
     return this._camColors.get(id) ?? CAM_COLORS[0];
+  }
+
+  /**
+   * The camera chips scroll sideways by touch already; with a mouse they can
+   * be dragged too, and the wheel scrolls them while there is more that way.
+   * A drag that moved is not a click on the chip it started on.
+   */
+  _dragScroll(el) {
+    let d = null;
+    el.addEventListener("pointerdown", (e) => {
+      d = e.pointerType === "mouse" && e.button === 0 ? { x: e.clientX, left: el.scrollLeft, moved: false, id: e.pointerId } : null;
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const dx = e.clientX - d.x;
+      if (!d.moved && Math.abs(dx) < 6) return;
+      if (!d.moved) el.setPointerCapture?.(e.pointerId);
+      d.moved = true;
+      el.scrollLeft = d.left - dx;
+    });
+    const end = () => {
+      if (d?.moved) el.addEventListener("click", (e) => (e.stopPropagation(), e.preventDefault()), { capture: true, once: true });
+      d = null;
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", () => (d = null));
+    el.addEventListener("wheel", (e) => {
+      const by = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const room = by > 0 ? el.scrollWidth - el.clientWidth - el.scrollLeft : el.scrollLeft;
+      if (room <= 0) return; // at the end: the page scrolls as usual
+      e.preventDefault();
+      el.scrollLeft += by;
+    }, { passive: false });
   }
 
   _renderCameras() {

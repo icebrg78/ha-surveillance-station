@@ -61,6 +61,8 @@ viewer's choice is remembered in the browser and wins over the options.
   there. Press and hold it still for a moment (touch or mouse) and the
   timeline grabs: dragging then moves the whole view back and forth, the time
   under the finger staying under it, and nothing is sought on release.
+- **Camera chips** sit in one row that scrolls sideways: swipe it, drag it
+  with the mouse, or use the mouse wheel over it.
 - **Swipe the grid**: a quick swipe left or right on the video (or a mouse
   drag) shows the next or previous set of as many cameras, in camera order,
   wrapping round; not while a cell is zoomed in.
