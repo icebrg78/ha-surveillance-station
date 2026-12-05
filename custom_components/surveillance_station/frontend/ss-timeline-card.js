@@ -37,7 +37,7 @@
  */
 
 const CARD_TAG = "ss-timeline-card";
-const CARD_VERSION = "0.25.0-icepro.5";
+const CARD_VERSION = "0.25.0-icepro.6";
 // What this card shares with the time-lapse card, loaded as that card is:
 // with this card's version, so a release never runs against a stale cached copy.
 const {
@@ -4005,6 +4005,10 @@ async function register() {
   );
   import(new URL(`./ss-mute-card.js?v=${CARD_VERSION}`, import.meta.url).href).catch((e) =>
     console.error("ss-mute-card failed to load", e)
+  );
+  // ICEPRO-HEALTH
+  import(new URL(`./ss-health-card.js?v=${CARD_VERSION}`, import.meta.url).href).catch((e) =>
+    console.error("ss-health-card failed to load", e)
   );
 }
 register();

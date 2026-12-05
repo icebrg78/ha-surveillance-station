@@ -63,6 +63,7 @@ def async_register(hass: HomeAssistant) -> None:
     for handler in (
         ws_cameras, ws_recordings, ws_bookmarks, ws_bookmark_page, ws_search, ws_live, ws_vod, ws_vod_runs,
         ws_timelapse_days, ws_timelapse, ws_activity,  # ICEPRO-ACTIVITY
+        ws_camera_health,  # ICEPRO-HEALTH
     ):
         websocket_api.async_register_command(hass, handler)
 
@@ -115,6 +116,42 @@ async def ws_activity(hass: HomeAssistant, connection: websocket_api.ActiveConne
             else:
                 merged.append([s, e])
         return {"interval": iv, "runs": merged}
+
+    await _run(hass, connection, msg, go())
+
+
+# ICEPRO-HEALTH: disconnects per camera, from SS's log. Admins only: it reads the NAS log.
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "surveillance_station/camera_health",
+        vol.Optional("entry_id"): str,
+        vol.Required("start"): _EPOCH,
+        vol.Optional("end"): _EPOCH,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_camera_health(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    async def go():
+        from . import camera_health as ch
+
+        _, client = _client(hass, msg.get("entry_id"))
+        now = time.time()
+        start = float(msg["start"])
+        end = min(float(msg.get("end", now)), now)
+        if end <= start:
+            raise InvalidRequest("end must be after start")
+        if end - start > ch.MAX_WINDOW_SECONDS:
+            raise InvalidRequest("window is longer than 31 days")
+        tz = await client.timezone()
+        lines, complete = await ch.read_log(client, tz, start - ch.LOOKBACK_SECONDS)
+        cams = [(c.id, c.name) for c in await client.cameras() if c.enabled]
+        return {
+            "start": int(start), "end": int(end), "complete": complete,
+            "cameras": ch.summarize(lines, tz, start, end, now, cams),
+        }
 
     await _run(hass, connection, msg, go())
 
