@@ -37,7 +37,7 @@
  */
 
 const CARD_TAG = "ss-timeline-card";
-const CARD_VERSION = "0.25.0-icepro.3";
+const CARD_VERSION = "0.25.0-icepro.4";
 // What this card shares with the time-lapse card, loaded as that card is:
 // with this card's version, so a release never runs against a stale cached copy.
 const {
@@ -2458,6 +2458,22 @@ class SSTimelineCard extends HTMLElement {
         for (const other of root.querySelectorAll(".speed")) other.value = e.target.value;
         for (const p of this._players.values()) p.setRate(this._rate);
       });
+    // Grid: a quick horizontal swipe (or mouse drag) shows the next / previous
+    // set of as many cameras. Cells at 1x leave horizontal moves to us.
+    this._stage.addEventListener("pointerdown", (e) => {
+      this._swipe = e.isPrimary && !e.target.closest("button") ? { x: e.clientX, y: e.clientY, t: Date.now() } : null;
+    });
+    this._stage.addEventListener("pointerup", (e) => {
+      const sw = this._swipe;
+      this._swipe = null;
+      if (!sw || !this._grid || this._shown.length < 2) return;
+      if ([...this._players.values()].some((p) => p.zoom.s > 1)) return; // a pan of the zoomed picture
+      const dx = e.clientX - sw.x;
+      const dy = e.clientY - sw.y;
+      if (Date.now() - sw.t > 800 || Math.abs(dx) < 60 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+      this._pageGrid(dx < 0 ? 1 : -1);
+    });
+    this._stage.addEventListener("pointercancel", () => (this._swipe = null));
     // Fullscreen controls reappear on any touch / mouse movement.
     this._stage.addEventListener("pointerdown", () => this._wakeFsBar());
     this._stage.addEventListener("pointermove", (e) => e.pointerType === "mouse" && this._wakeFsBar());
@@ -2723,6 +2739,18 @@ class SSTimelineCard extends HTMLElement {
     if (this._shown.length === 1) return;
     const rest = this._shown.filter((x) => x !== id);
     this._setShown(rest, id === this._cameraId ? rest[0] : this._cameraId);
+  }
+
+  /** Grid: the next (dir 1) or previous (-1) set of as many cameras, in camera order, wrapping. */
+  _pageGrid(dir) {
+    const ids = this._cameras.map((c) => c.id);
+    const n = Math.min(this._shown.length, ids.length);
+    if (n >= ids.length) return;
+    const first = ids.indexOf(this._shown[0]);
+    const from = (((first + dir * n) % ids.length) + ids.length) % ids.length;
+    const next = Array.from({ length: n }, (_, i) => ids[(from + i) % ids.length]);
+    this._setShown(next, next[0]);
+    this._say(`Cameras ${from + 1}–${((from + n - 1) % ids.length) + 1} of ${ids.length}`);
   }
 
   /** Grid <-> one camera (the leader; back in the grid, the grid's cameras). */
