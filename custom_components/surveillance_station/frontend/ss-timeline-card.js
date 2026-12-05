@@ -37,7 +37,7 @@
  */
 
 const CARD_TAG = "ss-timeline-card";
-const CARD_VERSION = "0.25.0-icepro.1";
+const CARD_VERSION = "0.25.0-icepro.2";
 // What this card shares with the time-lapse card, loaded as that card is:
 // with this card's version, so a release never runs against a stale cached copy.
 const {
@@ -3182,7 +3182,7 @@ class SSTimelineCard extends HTMLElement {
       .then((a) => {
         if (seq !== this._tlSeq) return;
         const k = JSON.stringify(a.runs);
-        if (k !== this._actKey) { this._actKey = k; this._act = a.runs; this._tlDrawn = null; this._drawTimeline(); }
+        if (k !== this._motionKey) { this._motionKey = k; this._motionRuns = a.runs; this._tlDrawn = null; this._drawTimeline(); }
       })
       .catch(() => {});
     this._tlBusy = true;
@@ -3273,7 +3273,7 @@ class SSTimelineCard extends HTMLElement {
       const b = Math.min(x(e), 100);
       html += `<div class="rec" style="left:${a}%;width:${Math.max(b - a, 0.1)}%"></div>`;
     }
-    for (const [s, e] of this._act || []) { // ICEPRO-ACTIVITY
+    for (const [s, e] of this._motionRuns || []) { // ICEPRO-ACTIVITY
       if (e < start || s > end) continue;
       const a = Math.max(x(s), 0);
       const b = Math.min(x(e), 100);
