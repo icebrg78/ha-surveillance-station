@@ -62,9 +62,61 @@ _EPOCH = vol.All(vol.Coerce(float), vol.Range(min=0, max=2**32))
 def async_register(hass: HomeAssistant) -> None:
     for handler in (
         ws_cameras, ws_recordings, ws_bookmarks, ws_bookmark_page, ws_search, ws_live, ws_vod, ws_vod_runs,
-        ws_timelapse_days, ws_timelapse,
+        ws_timelapse_days, ws_timelapse, ws_activity,  # ICEPRO-ACTIVITY
     ):
         websocket_api.async_register_command(hass, handler)
+
+
+
+# ICEPRO-ACTIVITY: SS's motion/event marks (what its own timeline draws in orange).
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "surveillance_station/activity",
+        vol.Optional("entry_id"): str,
+        vol.Required("camera_ids"): [vol.Coerce(int)],
+        vol.Required("start"): _EPOCH,
+        vol.Required("end"): _EPOCH,
+    }
+)
+@websocket_api.async_response
+async def ws_activity(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    async def go():
+        import json as _json
+
+        entry_id, client = _client(hass, msg.get("entry_id"))
+        start, end = _range(msg)
+        cams = msg["camera_ids"]
+        if not cams:
+            return {"interval": 0, "runs": []}
+        iv = max(5, int((end - start) // 900))
+        data = await client._call(
+            "SYNO.SurveillanceStation.RecordingPicker", "EnumInterval", 1, decode_in_thread=True,
+            **{
+                "from": int(start), "to": int(end),
+                "content": _json.dumps([{"dsId": 0, "archId": 0, "mountId": 0, "camList": cams}]),
+                "recording": "true", "blStartTimeAsc": "true", "blGetMetaMap": "true",
+                "interval": iv, "blExcludeC2": "true",
+            },
+        )
+        runs = []
+        for group in data.get("cameras") or []:
+            for cam in group or []:
+                t = int(start)
+                for item in cam.get("event_map") or []:
+                    count, flags = int(item[0]), int(item[1])
+                    if flags & ~1:
+                        runs.append([t, t + count * iv])
+                    t += count * iv
+        runs.sort()
+        merged = []
+        for s, e in runs:
+            if merged and s <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], e)
+            else:
+                merged.append([s, e])
+        return {"interval": iv, "runs": merged}
+
+    await _run(hass, connection, msg, go())
 
 
 def _manager(hass: HomeAssistant) -> VodManager:

@@ -390,6 +390,7 @@ const STYLE = `
   @supports not (background: color-mix(in srgb, red 50%, blue)) { .rec { background: var(--primary-color); opacity: .45; } }
   .tick { position: absolute; bottom: 0; height: 6px; border-left: 1px solid var(--divider-color); }
   .tick span { position: absolute; bottom: 6px; left: 3px; font-size: 10px; color: var(--secondary-text-color); white-space: nowrap; }
+  .act { position: absolute; top: 20px; height: 12px; background: #e3a33b; pointer-events: none; } /* ICEPRO-ACTIVITY */
   .nowm { position: absolute; top: 0; bottom: 0; border-left: 2px dashed var(--error-color, #db4437); }
   /* Bookmarks: a pin per event in its camera's colour, with a finger-sized hit area. */
   .bm { position: absolute; top: 3px; height: 14px; min-width: 4px; min-height: 0; padding: 0; border: none;
@@ -3176,6 +3177,14 @@ class SSTimelineCard extends HTMLElement {
     if (!this._shown.length) return;
     const shown = [...this._shown];
     const q = { start: Math.floor(start), end: Math.ceil(end) };
+    // ICEPRO-ACTIVITY: SS motion/event marks, apart so a failure never blocks the timeline.
+    this._ws({ type: "surveillance_station/activity", camera_ids: shown, ...q })
+      .then((a) => {
+        if (seq !== this._tlSeq) return;
+        const k = JSON.stringify(a.runs);
+        if (k !== this._actKey) { this._actKey = k; this._act = a.runs; this._tlDrawn = null; this._drawTimeline(); }
+      })
+      .catch(() => {});
     this._tlBusy = true;
     try {
       // Recordings per camera shown; bookmarks from the same (cached) list
@@ -3263,6 +3272,12 @@ class SSTimelineCard extends HTMLElement {
       const a = Math.max(x(s), 0);
       const b = Math.min(x(e), 100);
       html += `<div class="rec" style="left:${a}%;width:${Math.max(b - a, 0.1)}%"></div>`;
+    }
+    for (const [s, e] of this._act || []) { // ICEPRO-ACTIVITY
+      if (e < start || s > end) continue;
+      const a = Math.max(x(s), 0);
+      const b = Math.min(x(e), 100);
+      html += `<div class="act" style="left:${a}%;width:${Math.max(b - a, 0.15)}%"></div>`;
     }
     if (now >= start && now <= end) html += `<div class="nowm" style="left:${x(now)}%" title="Now"></div>`;
     this._bars.innerHTML = html;
