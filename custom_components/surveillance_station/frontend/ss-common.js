@@ -456,3 +456,42 @@ export function snapshotLayout(sizes, cols, maxWidth = 3840) {
   });
   return { width: across * tw, height: Math.ceil(sizes.length / across) * th, tiles };
 }
+
+// ---- motion runs (the timeline's activity band) ---------------------------
+
+/** Runs ([start, end] pairs, seconds) in order, those less than `gap` s apart joined: one event, not several. */
+export function joinRuns(runs, gap = 15) {
+  const out = [];
+  for (const [s, e] of [...runs].sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last && s - last[1] < gap) last[1] = Math.max(last[1], e);
+    else out.push([s, e]);
+  }
+  return out;
+}
+
+/** The run a step from `at` lands on: the first starting after it (dir 1) or the last starting before it (-1). */
+export function stepRun(runs, at, dir) {
+  if (dir > 0) return runs.find((r) => r[0] > at) ?? null;
+  return runs.findLast((r) => r[0] < at) ?? null;
+}
+
+// ---- camera presets --------------------------------------------------------
+
+/** Whether two lists of camera ids are the same set. */
+export function sameSet(a, b) {
+  return a.length === b.length && a.every((x) => b.includes(x));
+}
+
+/** The presets with one saved under `name` (replacing the one of that name, case aside, where it stood). */
+export function withPreset(presets, name, cameraIds) {
+  const preset = { name, camera_ids: [...cameraIds] };
+  const i = presetIndex(presets, name);
+  return i < 0 ? [...presets, preset] : presets.map((p, j) => (j === i ? preset : p));
+}
+
+/** Where the preset of that name (case aside) is, or -1. */
+export function presetIndex(presets, name) {
+  const want = name.trim().toLowerCase();
+  return presets.findIndex((p) => p.name.toLowerCase() === want);
+}

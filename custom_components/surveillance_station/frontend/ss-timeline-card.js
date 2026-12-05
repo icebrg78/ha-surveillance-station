@@ -4,7 +4,7 @@
  *
  * Talks to the surveillance_station integration over the HA WebSocket:
  *   surveillance_station/cameras | recordings | bookmarks | bookmark_page | search |
- *   live | vod | vod_runs
+ *   live | vod | vod_runs | activity | presets | presets_save
  * Video is SS's own stream (`live`: a single-use WebSocket URL, live or the
  * recordings from a time on), played through MSE by StreamFeed; each frame
  * carries its wall-clock time. Browsers without MSE (Safari before 17.1) get
@@ -37,12 +37,12 @@
  */
 
 const CARD_TAG = "ss-timeline-card";
-const CARD_VERSION = "0.25.0-icepro.7";
+const CARD_VERSION = "0.25.0-icepro.8";
 // What this card shares with the time-lapse card, loaded as that card is:
 // with this card's version, so a release never runs against a stale cached copy.
 const {
   MSE, BLANK_POSTER, esc, prefsFor, labelAttrs, setLabel, snapshotName, snapshotLayout, hour12Of, sliderKey, setSliderValue, kindTest, veilHtml, VEIL_CSS, setVeil,
-  ticksOf, liveViewEnd, readStreamMsg, findBox, codecOf, audioCodecOf,
+  ticksOf, liveViewEnd, readStreamMsg, findBox, codecOf, audioCodecOf, joinRuns, stepRun, sameSet, withPreset, presetIndex,
 } = await import(new URL(`./ss-common.js?v=${CARD_VERSION}`, import.meta.url).href);
 // After giving up on a stream, it is tried again this often while visible.
 const STREAM_RETRY_MS = 60000;
@@ -98,6 +98,9 @@ const SHOWS = [
 const SYNC_MS = 500;
 // HLS followers, seconds off:
 const DRIFT_JUMP = 2; // seek
+// ICEPRO-STEP: previous / next event looks for SS's motion marks this far, a window at a time.
+const MOTION_STEP_WINDOW = 7200;
+const MOTION_STEP_WINDOWS = 12;
 const DRIFT_NUDGE = 0.1; // speed up / slow down (at most ±20%)
 const ZOOM_MAX = 8;
 const FS_IDLE_MS = 3000; // fullscreen controls hide after this
@@ -240,6 +243,14 @@ const STYLE = `
   /* The leader (sound + clock), when several are shown. */
   .cams.multi button.leader { border-color: var(--cam); box-shadow: inset 0 0 0 1px var(--cam); font-weight: 500; }
   .head .evtoggle { flex: none; }
+  /* ICEPRO-PRESETS: saved sets of cameras, one row above the chips. */
+  .prow { position: relative; display: flex; align-items: center; gap: 6px; padding: 8px 8px 0 12px; }
+  .presets { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .presets::-webkit-scrollbar { display: none; }
+  .presets button { flex: none; font-size: 13px; font-weight: 500; padding: 0 12px; min-height: 30px; white-space: nowrap; }
+  .presets button.on { color: var(--text-primary-color, #fff); background: var(--primary-color); border-color: var(--primary-color); }
+  .presets .none { font-size: 13px; color: var(--secondary-text-color); align-self: center; }
+  .pswrap { flex: none; }
   .badge { font-size: 11px; min-width: 18px; padding: 0 5px; border-radius: 9px; line-height: 18px;
     background: var(--secondary-background-color); color: var(--secondary-text-color); }
 
@@ -343,6 +354,8 @@ const STYLE = `
     border-radius: 12px; background: var(--ha-card-background, var(--card-background-color, var(--primary-background-color)));
     border: 1px solid var(--divider-color); box-shadow: 0 4px 16px rgba(0,0,0,.25); }
   .jump .when { flex: 1 1 auto; min-width: 0; }
+  .jump.psbox { top: calc(100% + 4px); bottom: auto; }
+  .jump.psbox .pname { flex: 1 1 auto; min-width: 0; width: 180px; padding: 0 8px; }
   .jump button { flex: none; }
   .jump.shows { flex-direction: column; gap: 2px; padding: 6px; }
   .shows button { justify-content: flex-start; border: none; border-radius: 8px; padding: 0 10px 0 6px; }
@@ -2066,6 +2079,8 @@ class SSTimelineCard extends HTMLElement {
     this._tlSeq = 0;
     this._followPausedUntil = 0;
     this._shown = []; // camera ids on screen, in camera order
+    this._presets = null; // ICEPRO-PRESETS: [{name, camera_ids}], kept by the integration; null: not loaded
+    this._lastMotion = null; // ICEPRO-STEP: the start of the motion run a step landed on
     this._grid = true; // grid mode: chips add / remove cameras; else they switch the one shown
     this._gridSet = []; // the grid's cameras, kept while one camera is shown
     this._evItems = []; // event list: bookmarks of the shown cameras, newest first, as loaded
@@ -2101,7 +2116,7 @@ class SSTimelineCard extends HTMLElement {
     // The popovers (date/time, what's shown, ⋮) close on Escape or a tap anywhere else.
     this._onDocDown = (e) => {
       const path = e.composedPath();
-      for (const [box, wrap] of [[this._jumpBox, "jumpwrap"], [this._showsBox, "showwrap"], [this._moreBox, "morewrap"]])
+      for (const [box, wrap] of [[this._jumpBox, "jumpwrap"], [this._showsBox, "showwrap"], [this._moreBox, "morewrap"], [this._presetBox, "pswrap"]])
         if (box && !box.hidden && !path.some((n) => n.classList?.contains(wrap))) box.hidden = true;
     };
   }
@@ -2241,6 +2256,7 @@ class SSTimelineCard extends HTMLElement {
     const t = Number(params.get("ss_time"));
     consumeLink();
     this._renderCameras();
+    this._loadPresets();
     this._cameraId = cam.id;
     this._buildPlayers();
     this._markCameras();
@@ -2323,6 +2339,17 @@ class SSTimelineCard extends HTMLElement {
       <ha-card>
         <div class="layout${events ? "" : " noside"}">
           <div class="main">
+            <div class="prow" hidden>
+              <div class="presets"></div>
+              <span class="pswrap">
+                <button class="icon" data-act="preset-edit" ${labelAttrs("Save these cameras as a preset")}>${icon("mdi:bookmark-plus-outline")}</button>
+                <span class="jump psbox" hidden>
+                  <input type="text" class="pname" maxlength="40" placeholder="Preset name" aria-label="Preset name" />
+                  <button data-act="preset-save">Save</button>
+                  <button data-act="preset-del" hidden>Delete</button>
+                </span>
+              </span>
+            </div>
             <div class="head">
               <div class="cams"></div>
               <button class="evtoggle" data-act="events" ${labelAttrs("Events")} aria-pressed="${events}">${icon("mdi:bookmark-multiple-outline")}<span class="badge evcount"></span></button>
@@ -2426,6 +2453,7 @@ class SSTimelineCard extends HTMLElement {
     this._rangeEl = $(".range");
     this._range = null;
     this._dragScroll($(".cams"));
+    this._dragScroll($(".presets"));
     this._evList = $(".ev-list");
     this._evItemsEl = $(".ev-items");
     this._evFoot = $(".ev-foot");
@@ -2449,6 +2477,11 @@ class SSTimelineCard extends HTMLElement {
     this._jumpBox = $(".jumpwrap .jump");
     this._showsBox = $(".showwrap .jump");
     this._moreBox = $(".morewrap .jump");
+    this._presetBox = $(".pswrap .jump");
+    this._presetRow = $(".prow");
+    this._presetName = $(".pname");
+    this._presetName.addEventListener("input", () => this._syncPresetBox());
+    this._presetName.addEventListener("keydown", (e) => e.key === "Enter" && this._savePreset());
 
 
     root.querySelector("ha-card").addEventListener("click", (e) => this._onClick(e));
@@ -2546,7 +2579,7 @@ class SSTimelineCard extends HTMLElement {
     );
     this._evObserver.observe(this._evFoot);
     this._evNodes.clear(); // they belonged to the old list element
-    for (const box of [this._jumpBox, this._showsBox, this._moreBox])
+    for (const box of [this._jumpBox, this._showsBox, this._moreBox, this._presetBox])
       box.addEventListener("keydown", (e) => {
         if (e.key !== "Escape") return;
         box.hidden = true;
@@ -2727,6 +2760,100 @@ class SSTimelineCard extends HTMLElement {
       b.classList.toggle("shown", this._shown.includes(id));
       b.setAttribute("aria-pressed", String(this._shown.includes(id)));
     }
+    this._markPresets();
+  }
+
+  // ---- presets (ICEPRO-PRESETS) ----------------------------------------------
+
+  /** The presets, kept by the integration so every browser and user has the same ones. */
+  async _loadPresets() {
+    try {
+      this._presets = (await this._ws({ type: "surveillance_station/presets" })).presets;
+    } catch {
+      return; // an integration without them: no row
+    }
+    this._renderPresets();
+  }
+
+  _renderPresets() {
+    if (!this._presetRow || !this._presets) return;
+    this._presetRow.hidden = false;
+    this.shadowRoot.querySelector(".presets").innerHTML = this._presets.length
+      ? this._presets
+          .map((p, i) => `<button data-preset="${i}" title="Show ${esc(p.name)}" aria-pressed="false">${esc(p.name)}</button>`)
+          .join("")
+      : `<span class="none">No presets yet: pick cameras, then save them here</span>`;
+    this._markPresets();
+    requestAnimationFrame(() => this._fit()); // the row changed the column's height
+  }
+
+  /** The preset of that index with the cameras that still exist. */
+  _presetCameras(i) {
+    return (this._presets?.[i]?.camera_ids ?? []).filter((id) => this._cameras.some((c) => c.id === id));
+  }
+
+  /** The preset showing now (exactly its cameras), or -1. */
+  _activePreset() {
+    return (this._presets ?? []).findIndex((_, i) => sameSet(this._presetCameras(i), this._shown));
+  }
+
+  _markPresets() {
+    const active = this._activePreset();
+    for (const b of this.shadowRoot.querySelectorAll("[data-preset]")) {
+      const on = Number(b.dataset.preset) === active;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+  }
+
+  /** Show a preset's cameras, as a grid. */
+  _applyPreset(i) {
+    const ids = this._presetCameras(i);
+    if (!ids.length) return this._say("None of this preset's cameras exist any more.");
+    if (!this._grid) {
+      this._grid = true;
+      prefs.set("grid", true);
+    }
+    this._setShown(ids, ids.includes(this._cameraId) ? this._cameraId : ids[0]);
+  }
+
+  _togglePresetBox() {
+    if (!this._togglePopover(this._presetBox)) return;
+    this._presetName.value = this._presets?.[this._activePreset()]?.name ?? "";
+    this._syncPresetBox();
+    this._presetName.focus();
+  }
+
+  /** Save says what it will do (a name already there is replaced); Delete is for a name that exists. */
+  _syncPresetBox() {
+    const exists = presetIndex(this._presets ?? [], this._presetName.value) >= 0;
+    this._presetBox.querySelector('[data-act="preset-save"]').textContent = exists ? "Update" : "Save";
+    this._presetBox.querySelector('[data-act="preset-del"]').hidden = !exists;
+  }
+
+  _savePreset() {
+    const name = this._presetName.value.trim();
+    if (!name) return this._presetName.focus();
+    const n = this._shown.length;
+    return this._storePresets(withPreset(this._presets ?? [], name, this._shown), `Saved "${name}" (${n} camera${n === 1 ? "" : "s"}).`);
+  }
+
+  _deletePreset() {
+    const i = presetIndex(this._presets ?? [], this._presetName.value);
+    if (i < 0) return;
+    const name = this._presets[i].name;
+    return this._storePresets(this._presets.filter((_, j) => j !== i), `Deleted "${name}".`);
+  }
+
+  async _storePresets(presets, done) {
+    this._presetBox.hidden = true;
+    try {
+      this._presets = (await this._ws({ type: "surveillance_station/presets_save", presets })).presets;
+    } catch (e) {
+      return this._say(`Presets not saved: ${errText(e)}`);
+    }
+    this._renderPresets();
+    this._say(done);
   }
 
   /**
@@ -2990,6 +3117,7 @@ class SSTimelineCard extends HTMLElement {
   _buttonHandlers() {
     return new Map([
       ["cam", { anytime: true, run: (id) => this._chip(Number(id)) }],
+      ["preset", { run: (i) => this._applyPreset(Number(i)) }],
       // What's shown on the video: CSS only, no player needed.
       ["show", { anytime: true, run: (key) => this._toggleShow(key) }],
       ["kind", { anytime: true, run: (kind) => this._toggleKind(kind) }],
@@ -3020,6 +3148,9 @@ class SSTimelineCard extends HTMLElement {
       ["solo", { run: () => this._toggleGrid() }],
       ["fs", { run: () => this._toggleFullscreen() }],
       ["snap", { run: () => this._snapshot() }],
+      ["preset-edit", { run: () => this._togglePresetBox() }],
+      ["preset-save", { run: () => this._savePreset() }],
+      ["preset-del", { run: () => this._deletePreset() }],
       ["ev-prev", { run: () => this._stepEvent(-1) }],
       ["ev-next", { run: () => this._stepEvent(1) }],
       ["pan-back", { run: () => this._pan(-0.5) }],
@@ -3066,7 +3197,7 @@ class SSTimelineCard extends HTMLElement {
   /** Open one popover (closing the others), or close it again; whether it opened. */
   _togglePopover(box) {
     const open = box.hidden;
-    for (const b of [this._jumpBox, this._showsBox, this._moreBox]) b.hidden = true;
+    for (const b of [this._jumpBox, this._showsBox, this._moreBox, this._presetBox]) b.hidden = true;
     box.hidden = !open;
     return open;
   }
@@ -3767,8 +3898,9 @@ class SSTimelineCard extends HTMLElement {
 
   /**
    * The event before (-1) or after (1) the one playing, or else the playhead:
-   * of the cameras shown and the kinds chosen, as the event list (a search
-   * aside). One step at a time, each from where the last one landed.
+   * of the cameras shown, the nearer of the next bookmark (of the kinds
+   * chosen, as the event list; a search aside) and the next motion mark of
+   * the timeline. One step at a time, each from where the last one landed.
    */
   async _stepEvent(dir) {
     if (this._stepping) return;
@@ -3776,19 +3908,77 @@ class SSTimelineCard extends HTMLElement {
     const cursor = dir < 0 ? { before: at.start, before_id: at.id } : { after: at.start, after_id: at.id };
     this._stepping = true;
     const nav = this._navSeq;
-    let res;
+    let res, run, failed;
     try {
-      res = await this._ws({ type: "surveillance_station/bookmark_page", camera_ids: this._shown, limit: 1, ...this._kindsParam(), ...cursor });
-    } catch (e) {
-      return this._say(`Events failed: ${errText(e)}`);
+      [res, run] = await Promise.all([
+        this._ws({ type: "surveillance_station/bookmark_page", camera_ids: this._shown, limit: 1, ...this._kindsParam(), ...cursor })
+          .catch((e) => ((failed = e), { bookmarks: [] })),
+        this._stepMotion(dir, ...this._motionCursor()).catch(() => null),
+      ]);
     } finally {
       this._stepping = false;
     }
     // Gone from the page, or another seek or other cameras since: that wins.
     if (!this.isConnected || nav !== this._navSeq) return;
     const ev = res.bookmarks[0];
-    if (ev) this._jumpToEvent(ev);
-    else this._say(dir < 0 ? "No earlier event." : "No later event.");
+    if (ev && (!run || (dir > 0 ? ev.start <= run[0] : ev.start >= run[0]))) return this._jumpToEvent(ev);
+    if (run) return this._jumpToMotion(run);
+    if (failed) return this._say(`Events failed: ${errText(failed)}`);
+    this._say(dir < 0 ? "No earlier event." : "No later event.");
+  }
+
+  /** Where a step through the motion marks starts, and whether it is a run's start: the run stepped to last while the playhead is still at its start, else the playhead. */
+  _motionCursor() {
+    const t = this._leader.wall();
+    const m = this._lastMotion;
+    // It plays from 3 s before the run.
+    return m != null && t >= m - 5 && t <= m + 5 ? [m, true] : [Math.floor(t), false];
+  }
+
+  /**
+   * ICEPRO-STEP: the motion run (of the cameras shown) starting after `at`
+   * (dir 1) or before it (-1), looked for a window at a time, up to a day
+   * away. null: none that near. `onRun`: `at` is the start of a run, which
+   * another window may see up to an interval earlier (its marks are that coarse).
+   */
+  async _stepMotion(dir, at, onRun = false) {
+    const ask = (start, end) => this._ws({ type: "surveillance_station/activity", camera_ids: this._shown, start, end });
+    const now = Math.floor(nowS());
+    if (dir > 0) {
+      // A run still going at a window's end carries on in the next: that is not a new one.
+      let open = true; // the playhead may be in one
+      for (let i = 0, start = at; i < MOTION_STEP_WINDOWS && start < now - 1; i++, start += MOTION_STEP_WINDOW) {
+        const end = Math.min(start + MOTION_STEP_WINDOW, now);
+        const a = await ask(start, end);
+        let runs = joinRuns(a.runs);
+        if (open && runs[0] && runs[0][0] <= start + a.interval) runs = runs.slice(1);
+        const run = stepRun(runs, at, 1);
+        if (run) return run;
+        const last = a.runs[a.runs.length - 1];
+        open = !!last && last[1] >= end - a.interval;
+      }
+      return null;
+    }
+    let lo = at - MOTION_STEP_WINDOW;
+    let hi = at;
+    let run = null;
+    for (let i = 0; i < MOTION_STEP_WINDOWS && hi > lo; i++) {
+      const a = await ask(Math.max(lo, 0), Math.min(hi + 60, now));
+      run = stepRun(joinRuns(a.runs), at - (onRun ? a.interval + 1 : 0), -1);
+      // One at the window's start began before it: look again from further back.
+      if (run && run[0] > lo + a.interval) return run;
+      if (!run) hi = lo;
+      lo -= MOTION_STEP_WINDOW;
+    }
+    return run;
+  }
+
+  /** Play a motion run of the timeline, from a little before it, on the cameras shown. */
+  _jumpToMotion(run) {
+    this._lastEvent = null;
+    this._lastMotion = run[0];
+    this._goTo(run[0] - 3);
+    this._stageIntoView();
   }
 
   /** Where a step starts: the bookmark played last while the playhead is still on it, else the playhead. */
@@ -3805,8 +3995,13 @@ class SSTimelineCard extends HTMLElement {
   _jumpToEvent(ev) {
     // A bookmark (not a search result, which has a key) is where the next step starts.
     this._lastEvent = ev.key == null ? ev : null;
+    this._lastMotion = null;
     this._selectCamera(ev.camera_id, ev.start - 3, true);
-    // On a phone the list is below the video; bring the video back into view.
+    this._stageIntoView();
+  }
+
+  /** On a phone the list is below the video; bring the video back into view. */
+  _stageIntoView() {
     const r = this._stage.getBoundingClientRect();
     if (r.top < 0 || r.bottom > window.innerHeight) this._stage.scrollIntoView({ behavior: "smooth", block: "start" });
   }

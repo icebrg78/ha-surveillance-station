@@ -521,3 +521,69 @@ async def test_recording_in_progress(
         msg = await ws.receive_json()
     assert msg["success"]
     assert [r["live"] for r in msg["result"]["recordings"]] == [True, False]
+
+
+# ---- camera presets (ICEPRO-PRESETS) -------------------------------------------
+
+
+async def test_presets_saved_and_listed(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, hass_ws_client: WebSocketGenerator, hass_storage: dict
+) -> None:
+    """None at first; the list saved is the list every client then gets, names stripped."""
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": "surveillance_station/presets"})
+    assert (await ws.receive_json())["result"] == {"presets": []}
+
+    presets = [{"name": " Gates ", "camera_ids": [6, 7]}, {"name": "Yard", "camera_ids": [7]}]
+    await ws.send_json_auto_id({"type": "surveillance_station/presets_save", "presets": presets})
+    msg = await ws.receive_json()
+    assert msg["success"]
+    want = [{"name": "Gates", "camera_ids": [6, 7]}, {"name": "Yard", "camera_ids": [7]}]
+    assert msg["result"] == {"presets": want}
+
+    other = await hass_ws_client(hass)
+    await other.send_json_auto_id({"type": "surveillance_station/presets", "entry_id": setup_integration.entry_id})
+    assert (await other.receive_json())["result"] == {"presets": want}
+    key = f"surveillance_station.presets.{setup_integration.entry_id}"
+    assert hass_storage[key]["data"] == {"presets": want}
+
+    # Saving an empty list deletes them all.
+    await ws.send_json_auto_id({"type": "surveillance_station/presets_save", "presets": []})
+    assert (await ws.receive_json())["result"] == {"presets": []}
+
+
+@pytest.mark.parametrize(
+    "presets",
+    [
+        [{"name": "A", "camera_ids": [6]}, {"name": "a", "camera_ids": [7]}],  # the same name, case aside
+        [{"name": "  ", "camera_ids": [6]}],  # no name
+        [{"name": "A", "camera_ids": []}],  # no cameras
+        [{"name": "x" * 41, "camera_ids": [6]}],  # too long a name
+        [{"name": f"P{i}", "camera_ids": [6]} for i in range(31)],  # too many
+    ],
+)
+async def test_presets_save_refused(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, hass_ws_client: WebSocketGenerator, presets: list
+) -> None:
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id({"type": "surveillance_station/presets_save", "presets": presets})
+    msg = await ws.receive_json()
+    assert not msg["success"]
+    assert msg["error"]["code"] == "invalid_format"
+    await ws.send_json_auto_id({"type": "surveillance_station/presets"})
+    assert (await ws.receive_json())["result"] == {"presets": []}
+
+
+async def test_presets_removed_with_the_entry(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, hass_ws_client: WebSocketGenerator, hass_storage: dict
+) -> None:
+    ws = await hass_ws_client(hass)
+    await ws.send_json_auto_id(
+        {"type": "surveillance_station/presets_save", "presets": [{"name": "Gates", "camera_ids": [6]}]}
+    )
+    assert (await ws.receive_json())["success"]
+    key = f"surveillance_station.presets.{setup_integration.entry_id}"
+    assert key in hass_storage
+    await hass.config_entries.async_remove(setup_integration.entry_id)
+    await hass.async_block_till_done()
+    assert key not in hass_storage

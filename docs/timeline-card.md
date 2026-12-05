@@ -75,8 +75,20 @@ viewer's choice is remembered in the browser and wins over the options.
   last one opened, while the playhead is still within 5 s of it), or else the
   one before or after the playhead, as a tap on it in the list would. They
   step through the events the list holds: the cameras shown and the kinds
-  chosen (not a search's results). Past the oldest or newest, the card says
-  there is none.
+  chosen (not a search's results). They step through the **motion marks**
+  too: whichever is nearer, the next bookmark or the start of the next orange
+  mark of the cameras shown (marks less than 15 s apart count as one), plays
+  from 3 s before it. Marks are looked for up to a day away from the
+  playhead, and are as coarse as SS gives them for a 2 h window (8 s). With
+  none that near and no bookmark, the card says there is none.
+- **Presets**: the row above the camera chips holds named sets of cameras.
+  Tap one to show exactly its cameras as a grid (it is highlighted while they
+  are what is shown). The bookmark button at the row's end saves the cameras
+  on screen under a name; a name already there is replaced ("Update"), and
+  Delete removes the preset of the name typed (to rename: save under the new
+  name, delete the old). Unlike the other choices, presets are kept by the
+  integration (per NAS, at most 30), so every user and browser has the same
+  ones. A camera since removed from SS is left out of its presets.
 - **Keyboard**: the timeline is a slider over its span. The arrow keys move the
   playhead 1 % of the span, Page Up / Down 10 %, Home / End to its ends; the
   cameras go there once the keys stop (the right end, when it is now, is

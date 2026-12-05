@@ -60,6 +60,7 @@ from .frigate import DATA_FRIGATE, FrigateBridge, FrigateImageView, FrigateThumb
 from .frigate_api import FrigateAPI
 from .manager import DATA_MANAGER, VodManager
 from .mute import store_key as mute_store_key
+from .presets import store_key as presets_store_key
 from .mute_services import async_setup_services
 from .views import (
     LargeImageView,
@@ -303,6 +304,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: SurveillanceStationConf
         await manager.forget_frames(entry.entry_id)
     await Store(hass, 1, frigate_store_key(entry.entry_id)).async_remove()
     await Store(hass, 1, mute_store_key(entry.entry_id)).async_remove()
+    await Store(hass, 1, presets_store_key(entry.entry_id)).async_remove()
     if any(e.entry_id != entry.entry_id for e in hass.config_entries.async_entries(DOMAIN)):
         return
     if (resources := _storage_resources(hass)) is None:

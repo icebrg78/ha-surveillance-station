@@ -6,6 +6,7 @@ import { afterEach, describe, test } from "node:test";
 import {
   audioCodecOf, codecOf, esc, findBox, hour12Of, kindTest, labelAttrs, liveViewEnd, prefsFor, readStreamMsg, setSliderValue, setVeil,
   sliderKey, snapshotName, snapshotLayout, ticksOf, veilHtml, fillText, kindLabel, muteDurations, muteEnds, serverZone, muteGroups, muteSwitchIds, muteText, partlyMuted,
+  joinRuns, stepRun, sameSet, withPreset, presetIndex,
 } from "../../custom_components/surveillance_station/frontend/ss-common.js";
 
 // ---- MP4 boxes -----------------------------------------------------------------
@@ -577,5 +578,62 @@ describe("snapshots", () => {
     assert.equal(l.width, 3840);
     assert.deepEqual(l.tiles[0], { x: 0, y: 0, w: 1280, h: 720 });
     assert.deepEqual(snapshotLayout([], 2), { width: 0, height: 0, tiles: [] });
+  });
+});
+
+// ---- motion runs and presets ---------------------------------------------------
+
+describe("joinRuns", () => {
+  test("sorts, and joins runs less than the gap apart", () => {
+    assert.deepEqual(joinRuns([[100, 110], [0, 10], [20, 30], [44, 50], [112, 120]]), [[0, 50], [100, 120]]);
+    assert.deepEqual(joinRuns([[0, 10], [25, 30]]), [[0, 10], [25, 30]]);
+    assert.deepEqual(joinRuns([[0, 10], [25, 30]], 20), [[0, 30]]);
+    assert.deepEqual(joinRuns([[0, 100], [10, 20]]), [[0, 100]]);
+    assert.deepEqual(joinRuns([]), []);
+  });
+  test("leaves what it was given alone", () => {
+    const runs = [[20, 30], [0, 10]];
+    joinRuns(runs);
+    assert.deepEqual(runs, [[20, 30], [0, 10]]);
+  });
+});
+
+describe("stepRun", () => {
+  const runs = [[10, 20], [50, 60], [90, 95]];
+  test("forward: the first run starting after the time", () => {
+    assert.deepEqual(stepRun(runs, 0, 1), [10, 20]);
+    assert.deepEqual(stepRun(runs, 10, 1), [50, 60]); // on a run's start: the next one
+    assert.deepEqual(stepRun(runs, 15, 1), [50, 60]); // inside a run: the next one
+    assert.equal(stepRun(runs, 90, 1), null);
+  });
+  test("back: the last run starting before the time", () => {
+    assert.deepEqual(stepRun(runs, 100, -1), [90, 95]);
+    assert.deepEqual(stepRun(runs, 55, -1), [50, 60]); // inside a run: its start
+    assert.deepEqual(stepRun(runs, 50, -1), [10, 20]); // on a run's start: the one before
+    assert.equal(stepRun(runs, 10, -1), null);
+    assert.equal(stepRun([], 10, -1), null);
+  });
+});
+
+describe("presets", () => {
+  const presets = [{ name: "Gates", camera_ids: [1, 2] }, { name: "Yard", camera_ids: [3] }];
+  test("sameSet ignores order", () => {
+    assert.equal(sameSet([1, 2], [2, 1]), true);
+    assert.equal(sameSet([1, 2], [1]), false);
+    assert.equal(sameSet([1, 2], [1, 3]), false);
+    assert.equal(sameSet([], []), true);
+  });
+  test("presetIndex finds a name, case and outer spaces aside", () => {
+    assert.equal(presetIndex(presets, " yard "), 1);
+    assert.equal(presetIndex(presets, "Pool"), -1);
+    assert.equal(presetIndex(presets, ""), -1);
+  });
+  test("withPreset adds a new name at the end and replaces a known one in place", () => {
+    const shown = [4, 5];
+    const added = withPreset(presets, "Pool", shown);
+    assert.deepEqual(added, [...presets, { name: "Pool", camera_ids: [4, 5] }]);
+    assert.notEqual(added[2].camera_ids, shown); // a copy
+    assert.deepEqual(withPreset(presets, "gates", [9]), [{ name: "gates", camera_ids: [9] }, presets[1]]);
+    assert.equal(presets.length, 2); // untouched
   });
 });

@@ -46,6 +46,7 @@ from .const import (
 from .errors import EntryNotLoaded, InvalidRequest, SessionNotFound
 from .frigate import DATA_FRIGATE
 from .frigate_api import FrigateAPIError
+from . import presets as presets_store
 from .manager import DATA_MANAGER, VodManager
 from .search import search
 from .segments import VodSession
@@ -64,6 +65,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_cameras, ws_recordings, ws_bookmarks, ws_bookmark_page, ws_search, ws_live, ws_vod, ws_vod_runs,
         ws_timelapse_days, ws_timelapse, ws_activity,  # ICEPRO-ACTIVITY
         ws_camera_health,  # ICEPRO-HEALTH
+        ws_presets, ws_presets_save,  # ICEPRO-PRESETS
     ):
         websocket_api.async_register_command(hass, handler)
 
@@ -116,6 +118,52 @@ async def ws_activity(hass: HomeAssistant, connection: websocket_api.ActiveConne
             else:
                 merged.append([s, e])
         return {"interval": iv, "runs": merged}
+
+    await _run(hass, connection, msg, go())
+
+
+# ICEPRO-PRESETS: the card's named sets of cameras, the same for every user and browser.
+_PRESET = vol.Schema(
+    {
+        vol.Required("name"): vol.All(str, vol.Strip, vol.Length(min=1, max=presets_store.MAX_NAME_LENGTH)),
+        vol.Required("camera_ids"): vol.All(
+            [vol.Coerce(int)], vol.Length(min=1, max=presets_store.MAX_CAMERAS)
+        ),
+    }
+)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "surveillance_station/presets", vol.Optional("entry_id"): str}
+)
+@websocket_api.async_response
+async def ws_presets(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    async def go():
+        entry_id, _ = _client(hass, msg.get("entry_id"))
+        return {"presets": await presets_store.async_load(hass, entry_id)}
+
+    await _run(hass, connection, msg, go())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "surveillance_station/presets_save",
+        vol.Optional("entry_id"): str,
+        vol.Required("presets"): vol.All([_PRESET], vol.Length(max=presets_store.MAX_PRESETS)),
+    }
+)
+@websocket_api.async_response
+async def ws_presets_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Replace the entry's presets with the list given (the card sends all of them)."""
+
+    async def go():
+        entry_id, _ = _client(hass, msg.get("entry_id"))
+        presets = msg["presets"]
+        names = [p["name"].lower() for p in presets]
+        if len(set(names)) != len(names):
+            raise InvalidRequest("two presets have the same name")
+        await presets_store.async_save(hass, entry_id, presets)
+        return {"presets": presets}
 
     await _run(hass, connection, msg, go())
 
