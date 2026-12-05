@@ -54,18 +54,23 @@ def parse_time(text: str, tz: ZoneInfo) -> float | None:
         return None
 
 
-async def read_log(client: Any, tz: ZoneInfo, since: float) -> tuple[list[dict[str, Any]], bool]:
-    """Connection lines back to ``since`` (newest first, as SS lists them), and
-    whether the log reached that far (False: it was cut by MAX_PAGES)."""
+async def read_log(client: Any, tz: ZoneInfo, since: float) -> tuple[list[dict[str, Any]], bool, float | None]:
+    """Connection lines back to ``since`` (newest first, as SS lists them);
+    whether the read stopped on its own (False: cut by MAX_PAGES); and the
+    time of the oldest line read when the log ended before ``since``."""
     lines: list[dict[str, Any]] = []
-    for page in range(MAX_PAGES):
-        data = await client._call(LOG_API, "List", 3, offset=page * PAGE, limit=PAGE, keyword="connect")
+    for _ in range(MAX_PAGES):
+        # SS's Log.List pages with "start" (an "offset" is ignored: every page would be the first).
+        data = await client._call(LOG_API, "List", 3, start=len(lines), limit=PAGE, keyword="connect")
         got = data.get("log") or []
         lines += got
         oldest = parse_time(got[-1].get("time"), tz) if got else None
-        if len(got) < PAGE or (oldest is not None and oldest < since):
-            return lines, True
-    return lines, False
+        if oldest is not None and oldest < since:
+            return lines, True, None
+        if len(got) < PAGE:
+            first = parse_time(lines[-1].get("time"), tz) if lines else None
+            return lines, True, first
+    return lines, False, None
 
 
 def summarize(
@@ -75,7 +80,12 @@ def summarize(
     """Per camera: the outages that overlap [start, end], clipped to it."""
     cams: dict[int, _Camera] = {cid: _Camera(cid, name) for cid, name in cameras}
     events = []
+    seen_ids: set[Any] = set()
     for line in lines:
+        if (lid := line.get("id")) is not None:
+            if lid in seen_ids:
+                continue
+            seen_ids.add(lid)
         kind = classify(str(line.get("desc", "")))
         t = parse_time(line.get("time"), tz)
         if kind is None or t is None or t > end:

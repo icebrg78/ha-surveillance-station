@@ -52,6 +52,7 @@ def test_summarize_outages() -> None:
         line(4, 3, "Kitchen", "2026/12/05 11:00:00", "try"),
         line(5, 3, "Kitchen", "2026/12/05 11:05:00", "up"),
         line(6, 3, "Kitchen", "2026/12/05 11:05:30", "up"),  # a repeat: no outage
+        line(6, 3, "Kitchen", "2026/12/05 11:05:30", "up"),  # the same line read twice
         line(7, 9, "Gate", "2026/12/05 11:30:00", "lost"),  # still down
         line(8, 3, "Kitchen", "2026/12/05 13:00:00", "up"),  # after the window
         {"id": 9, "item_id": "x", "desc": "Camera [Bad] connection was lost.", "time": "2026/12/05 10:00:00"},
@@ -108,18 +109,21 @@ async def test_read_log_pages_back_to_since() -> None:
         {"log": [line(i, 3, "K", "2026/12/04 10:00:00", "up") for i in range(ch.PAGE)]},
     ]
     client._call = AsyncMock(side_effect=pages)
-    lines, complete = await ch.read_log(client, TZ, ts("2026/12/05 00:00:00"))
-    assert complete and len(lines) == 2 * ch.PAGE
-    assert client._call.await_args_list[1].kwargs["offset"] == ch.PAGE
+    lines, complete, log_start = await ch.read_log(client, TZ, ts("2026/12/05 00:00:00"))
+    assert complete and len(lines) == 2 * ch.PAGE and log_start is None
+    assert client._call.await_args_list[1].kwargs["start"] == ch.PAGE
 
 
 async def test_read_log_short_page_and_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     client = MagicMock()
     client._call = AsyncMock(return_value={"log": []})
-    assert await ch.read_log(client, TZ, 0) == ([], True)
+    assert await ch.read_log(client, TZ, 0) == ([], True, None)
+    # The log ends after "since": the oldest line's time says where it starts.
+    client._call = AsyncMock(return_value={"log": [line(1, 3, "K", "2026/12/05 10:00:00", "up")]})
+    assert await ch.read_log(client, TZ, 0) == ([line(1, 3, "K", "2026/12/05 10:00:00", "up")], True, ts("2026/12/05 10:00:00"))
     monkeypatch.setattr(ch, "MAX_PAGES", 2)
     client._call = AsyncMock(return_value={"log": [line(i, 3, "K", "2026/12/05 10:00:00", "up") for i in range(ch.PAGE)]})
-    lines, complete = await ch.read_log(client, TZ, 0)
+    lines, complete, _ = await ch.read_log(client, TZ, ts("2026/12/01 00:00:00"))
     assert not complete and len(lines) == 2 * ch.PAGE
 
 
@@ -136,6 +140,7 @@ async def test_ws_camera_health(
     assert msg["success"], msg
     res = msg["result"]
     assert res["complete"] is True
+    assert res["log_start"] == int(now.timestamp())  # one line, inside the window
     # Only enabled cameras are listed when quiet; Drive Way is down now.
     assert [(c["name"], c["down"]) for c in res["cameras"]] == [("Drive Way", True)]
     kwargs = mock_client._call.await_args.kwargs

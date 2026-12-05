@@ -230,9 +230,10 @@ class SSHealthCard extends HTMLElement {
     const shown = this._showAll ? cams : cams.filter((x) => x.count > 0 || x.down);
     const rows = shown.map((x) => this._row(x, d, span, multiDay)).join("");
     const empty = shown.length ? "" : `<div class="msg">No camera disconnected in this window.</div>`;
-    const foot = `<div class="foot">Window ${when(d.start, true)} – ${when(d.end, true)} · from the Surveillance Station log${
-      d.complete ? "" : " (log too long: the oldest part was not read)"
-    }</div>`;
+    const note = d.log_start
+      ? ` · the log only goes back to ${when(d.log_start, true)}`
+      : d.complete ? "" : " (log too long: the oldest part was not read)";
+    const foot = `<div class="foot">Window ${when(d.start, true)} – ${when(d.end, true)} · from the Surveillance Station log${note}</div>`;
     return stats + rows + empty + foot;
   }
 

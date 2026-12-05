@@ -146,10 +146,12 @@ async def ws_camera_health(
         if end - start > ch.MAX_WINDOW_SECONDS:
             raise InvalidRequest("window is longer than 31 days")
         tz = await client.timezone()
-        lines, complete = await ch.read_log(client, tz, start - ch.LOOKBACK_SECONDS)
+        lines, complete, log_start = await ch.read_log(client, tz, start - ch.LOOKBACK_SECONDS)
         cams = [(c.id, c.name) for c in await client.cameras() if c.enabled]
         return {
             "start": int(start), "end": int(end), "complete": complete,
+            # The log ends inside the window: nothing before this is known.
+            "log_start": int(log_start) if log_start is not None and log_start > start else None,
             "cameras": ch.summarize(lines, tz, start, end, now, cams),
         }
 

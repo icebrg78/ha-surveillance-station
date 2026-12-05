@@ -13,6 +13,8 @@ Assistant restarts and nothing is recorded on HA.
   "connection was lost" line and ends at "connection was restored". One still
   open counts up to now. Outages that cross the window's edge are clipped to it.
   The log is read back 6 hours before the window to know who was already down.
+- - SS keeps a limited log; when it ends inside the window the card says how far
+  back it goes.
 - The card only lists cameras that dropped; the eye button shows them all.
 
 Card options: `title`, `range` (`3h|12h|today|24h|7d|30d`, default `today`),
