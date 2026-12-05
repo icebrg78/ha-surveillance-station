@@ -57,6 +57,12 @@ viewer's choice is remembered in the browser and wins over the options.
   events, show it. Timeline spans: 15 min to 7 days. Watching live, the
   timeline scrolls with the present (held still while the pointer is on it,
   and for 15 s after a pan).
+- **Scrub or pan the timeline**: drag on it to scrub, and release to play from
+  there. Press and hold it still for a moment (touch or mouse) and the
+  timeline grabs: dragging then moves the whole view back and forth, the time
+  under the finger staying under it, and nothing is sought on release.
+- **Motion marks**: an orange band under the recording bars shows where SS saw
+  motion or another event, the same marks SS's own timeline draws.
 - **Bookmark pins** on the timeline open their event when tapped, exactly like
   tapping the event in the list.
 - **Previous / next event** (the ⏮ ⏭ buttons, in the control bar and the

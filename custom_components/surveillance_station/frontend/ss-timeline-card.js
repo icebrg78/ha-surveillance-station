@@ -37,7 +37,7 @@
  */
 
 const CARD_TAG = "ss-timeline-card";
-const CARD_VERSION = "0.25.0-icepro.2";
+const CARD_VERSION = "0.25.0-icepro.3";
 // What this card shares with the time-lapse card, loaded as that card is:
 // with this card's version, so a release never runs against a stale cached copy.
 const {
@@ -74,6 +74,9 @@ const LIVE_GROW_MAX = REFRESH_MS / 1000 + 15;
 const LIVE_RECS_MS = 5_000;
 const LIVE_RECS_SPAN = 3600;
 const FOLLOW_PAUSE_MS = 15_000; // after a manual pan, don't snap the view back
+// Held this long without moving, a press on the timeline grabs it: a drag then
+// pans the view instead of scrubbing. Long enough that a quick drag still scrubs.
+const HOLD_PAN_MS = 350;
 const THUMB_RETRY_MS = 30_000;
 const EVENT_PAGE = 30; // events per page of the list; more load as it scrolls
 // A Frigate bookmark's comment names its review, as the integration writes (and reads) it.
@@ -382,6 +385,7 @@ const STYLE = `
   .spans button + button { border-left: 1px solid var(--divider-color); }
   .spans button.on { color: var(--primary-text-color); font-weight: 600; }
   .tlbar button.icon { width: 30px; min-width: 30px; height: 30px; }
+  .track.grab, .track.grab * { cursor: grabbing; }
   .track { position: relative; height: 52px; margin: 4px 12px 10px; touch-action: none; cursor: pointer;
     background: var(--secondary-background-color); border-radius: 6px; user-select: none; }
   .bars, .pins { position: absolute; inset: 0; overflow: hidden; border-radius: 6px; }
@@ -2459,6 +2463,7 @@ class SSTimelineCard extends HTMLElement {
     this._stage.addEventListener("pointermove", (e) => e.pointerType === "mouse" && this._wakeFsBar());
 
     // Timeline: drag to scrub, release to seek; a tap on a bookmark pin opens that event.
+    // Press and hold, then drag: the view pans under the pointer and nothing is sought.
     // From the keyboard the bars are a slider (the pins sit in a layer of their
     // own: a slider's content isn't offered to screen readers), and the pins are buttons.
     const tr = this._track;
@@ -2467,11 +2472,19 @@ class SSTimelineCard extends HTMLElement {
       this._endTrackKeys();
       tr.setPointerCapture(e.pointerId);
       this._drag = true;
-      this._down = { x: e.clientX, bm: e.target.closest("[data-bm]")?.dataset.bm };
+      this._down = { x: e.clientX, bm: e.target.closest("[data-bm]")?.dataset.bm, view: { ...this._view } };
+      clearTimeout(this._holdTimer);
+      this._holdTimer = setTimeout(() => this._startGrab(), HOLD_PAN_MS);
       this._showHover(e);
     });
-    tr.addEventListener("pointermove", (e) => this._showHover(e));
+    tr.addEventListener("pointermove", (e) => {
+      if (this._grab) return this._grabMove(e);
+      if (this._drag && Math.abs(e.clientX - this._down.x) >= 6) clearTimeout(this._holdTimer);
+      this._showHover(e);
+    });
     tr.addEventListener("pointerup", (e) => {
+      clearTimeout(this._holdTimer);
+      if (this._grab) return this._endGrab();
       if (!this._drag) return;
       this._drag = false;
       this._hover.hidden = true;
@@ -2481,6 +2494,8 @@ class SSTimelineCard extends HTMLElement {
       else this._seekAll(liveIfRecent(this._timeAt(e)), true);
     });
     tr.addEventListener("pointercancel", () => {
+      clearTimeout(this._holdTimer);
+      if (this._grab) return this._endGrab();
       this._drag = false;
       this._hover.hidden = true;
     });
@@ -3138,6 +3153,40 @@ class SSTimelineCard extends HTMLElement {
     leader.video.muted = !leader.video.muted;
     leader.syncAudio();
     this._syncMuteIcon();
+  }
+
+  /** A held press became a grab: from here a drag pans the view. */
+  _startGrab() {
+    if (!this._drag) return;
+    this._drag = false;
+    this._grab = true;
+    this._hover.hidden = true;
+    this._track.classList.add("grab");
+    this._followPausedUntil = Date.now() + FOLLOW_PAUSE_MS;
+    this._paint(this._currentWall()); // the playhead back where the video is
+    navigator.vibrate?.(15);
+  }
+
+  /** The time under the pointer stays under it (the view cannot pass now). */
+  _grabMove(e) {
+    const w = Math.max(this._track.clientWidth, 1);
+    const { start, end } = this._down.view;
+    const shift = -((e.clientX - this._down.x) / w) * (end - start);
+    const to = Math.min(end + shift, this._liveEnd());
+    this._view = { start: to - (end - start), end: to };
+    this._followPausedUntil = Date.now() + FOLLOW_PAUSE_MS;
+    // Fetch what comes into view now and then, not on every move.
+    if (Date.now() - (this._grabLoadAt ?? 0) > 500) {
+      this._grabLoadAt = Date.now();
+      this._loadTimeline();
+    } else this._drawTimeline();
+  }
+
+  _endGrab() {
+    this._grab = false;
+    this._track.classList.remove("grab");
+    this._followPausedUntil = Date.now() + FOLLOW_PAUSE_MS;
+    this._loadTimeline();
   }
 
   /** Move the view by `spans` of its width (not past now). */
