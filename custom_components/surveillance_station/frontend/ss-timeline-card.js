@@ -37,12 +37,13 @@
  */
 
 const CARD_TAG = "ss-timeline-card";
-const CARD_VERSION = "0.25.0-icepro.8";
+const CARD_VERSION = "0.25.0-icepro.9";
 // What this card shares with the time-lapse card, loaded as that card is:
 // with this card's version, so a release never runs against a stale cached copy.
 const {
   MSE, BLANK_POSTER, esc, prefsFor, labelAttrs, setLabel, snapshotName, snapshotLayout, hour12Of, sliderKey, setSliderValue, kindTest, veilHtml, VEIL_CSS, setVeil,
   ticksOf, liveViewEnd, readStreamMsg, findBox, codecOf, audioCodecOf, joinRuns, stepRun, sameSet, withPreset, presetIndex,
+  clampSpan, viewAround, zoomSpan,
 } = await import(new URL(`./ss-common.js?v=${CARD_VERSION}`, import.meta.url).href);
 // After giving up on a stream, it is tried again this often while visible.
 const STREAM_RETRY_MS = 60000;
@@ -2146,9 +2147,8 @@ class SSTimelineCard extends HTMLElement {
 
   setConfig(config) {
     this._config = { span: 3600, ...config };
-    // The nearest of the spans offered.
-    const span = Number(prefs.get("span", Number(this._config.span))) || 3600;
-    this._span = SPANS.map(([v]) => v).reduce((a, b) => (Math.abs(b - span) < Math.abs(a - span) ? b : a));
+    // Any span between the limits: a pinch or the wheel sets ones between the buttons'.
+    this._span = clampSpan(Number(prefs.get("span", Number(this._config.span))) || 3600);
     const end = this._liveEnd();
     this._view = { start: end - this._span, end };
     // What's laid over the video; each can be hidden (see SHOWS).
@@ -2512,43 +2512,60 @@ class SSTimelineCard extends HTMLElement {
     this._stage.addEventListener("pointerdown", () => this._wakeFsBar());
     this._stage.addEventListener("pointermove", (e) => e.pointerType === "mouse" && this._wakeFsBar());
 
-    // Timeline: drag to scrub, release to seek; a tap on a bookmark pin opens that event.
-    // Press and hold, then drag: the view pans under the pointer and nothing is sought.
+    // Timeline (ICEPRO-ZOOM): drag to move it, two fingers pinch to zoom (the
+    // wheel too); a tap plays from there, or opens the bookmark pin tapped.
+    // Press and hold, then drag: scrub, and release to play from there.
     // From the keyboard the bars are a slider (the pins sit in a layer of their
     // own: a slider's content isn't offered to screen readers), and the pins are buttons.
     const tr = this._track;
     this._bars.addEventListener("keydown", (e) => this._onTrackKey(e));
+    this._ptrs = new Map(); // pointer id -> x, of those down on the track
+    this._mode = null; // null (a tap so far) | "pan" | "scrub" | "pinch" | "done" (a finger left of a pinch)
     tr.addEventListener("pointerdown", (e) => {
       this._endTrackKeys();
       tr.setPointerCapture(e.pointerId);
-      this._drag = true;
-      this._down = { x: e.clientX, bm: e.target.closest("[data-bm]")?.dataset.bm, view: { ...this._view } };
+      this._ptrs.set(e.pointerId, e.clientX);
       clearTimeout(this._holdTimer);
-      this._holdTimer = setTimeout(() => this._startGrab(), HOLD_PAN_MS);
-      this._showHover(e);
+      if (this._ptrs.size === 2) return this._startPinch();
+      if (this._ptrs.size > 2 || this._mode) return;
+      this._down = { x: e.clientX, bm: e.target.closest("[data-bm]")?.dataset.bm, view: { ...this._view } };
+      this._holdTimer = setTimeout(() => this._startScrub(), HOLD_PAN_MS);
     });
     tr.addEventListener("pointermove", (e) => {
-      if (this._grab) return this._grabMove(e);
-      if (this._drag && Math.abs(e.clientX - this._down.x) >= 6) clearTimeout(this._holdTimer);
-      this._showHover(e);
+      if (!this._ptrs.has(e.pointerId)) return this._showHover(e);
+      this._ptrs.set(e.pointerId, e.clientX);
+      if (this._mode === "pinch") return this._pinchMove();
+      if (this._mode === "pan") return this._grabMove(e);
+      if (this._mode === "scrub") return this._showHover(e);
+      if (this._mode === null && Math.abs(e.clientX - this._down.x) >= 6) {
+        clearTimeout(this._holdTimer);
+        this._startGrab();
+        this._grabMove(e);
+      }
     });
-    tr.addEventListener("pointerup", (e) => {
+    const up = (e, cancel) => {
+      if (!this._ptrs.delete(e.pointerId)) return;
       clearTimeout(this._holdTimer);
-      if (this._grab) return this._endGrab();
-      if (!this._drag) return;
+      const mode = this._mode;
+      if (mode === "pinch" || mode === "done") {
+        this._mode = this._ptrs.size ? "done" : null;
+        if (mode === "pinch") this._endPinch();
+        return;
+      }
+      this._mode = null;
+      if (mode === "pan") return this._endGrab();
       this._drag = false;
       this._hover.hidden = true;
-      const bm = Math.abs(e.clientX - this._down.x) < 6 && this._down.bm;
+      if (cancel) return this._paint(this._currentWall());
+      const bm = mode === null && this._down.bm;
       const ev = bm && this._bookmarks.find((x) => String(x.id) === bm);
       if (ev) this._jumpToEvent(ev);
       else this._seekAll(liveIfRecent(this._timeAt(e)), true);
-    });
-    tr.addEventListener("pointercancel", () => {
-      clearTimeout(this._holdTimer);
-      if (this._grab) return this._endGrab();
-      this._drag = false;
-      this._hover.hidden = true;
-    });
+    };
+    tr.addEventListener("pointerup", (e) => up(e, false));
+    tr.addEventListener("pointercancel", (e) => up(e, true));
+    // The wheel over the timeline zooms about the pointer; a sideways one (a touchpad's) moves it.
+    tr.addEventListener("wheel", (e) => this._wheelTimeline(e), { passive: false });
     tr.addEventListener("pointerenter", () => (this._overTrack = true));
     tr.addEventListener("pointerleave", () => {
       this._overTrack = false;
@@ -3348,16 +3365,23 @@ class SSTimelineCard extends HTMLElement {
     this._syncMuteIcon();
   }
 
-  /** A held press became a grab: from here a drag pans the view. */
+  /** A press held still: from here a drag scrubs, and the release plays from there. */
+  _startScrub() {
+    if (this._mode !== null || this._ptrs.size !== 1) return;
+    this._mode = "scrub";
+    this._drag = true;
+    navigator.vibrate?.(15);
+  }
+
+  /** A drag: from here the view moves under the finger. */
   _startGrab() {
-    if (!this._drag) return;
+    this._mode = "pan";
     this._drag = false;
     this._grab = true;
     this._hover.hidden = true;
     this._track.classList.add("grab");
     this._followPausedUntil = Date.now() + FOLLOW_PAUSE_MS;
     this._paint(this._currentWall()); // the playhead back where the video is
-    navigator.vibrate?.(15);
   }
 
   /** The time under the pointer stays under it (the view cannot pass now). */
@@ -3380,6 +3404,66 @@ class SSTimelineCard extends HTMLElement {
     this._track.classList.remove("grab");
     this._followPausedUntil = Date.now() + FOLLOW_PAUSE_MS;
     this._loadTimeline();
+  }
+
+  /** Two fingers down: from here their spread sets the span, about the time between them. */
+  _startPinch() {
+    if (this._mode === "pan") this._endGrab();
+    this._mode = "pinch";
+    this._drag = false;
+    this._hover.hidden = true;
+    const [a, b] = [...this._ptrs.values()];
+    const r = this._track.getBoundingClientRect();
+    const { start, end } = this._view;
+    this._pinch = { d0: Math.max(Math.abs(a - b), 20), span0: end - start, t: start + (((a + b) / 2 - r.left) / r.width) * (end - start) };
+    this._followPausedUntil = Date.now() + FOLLOW_PAUSE_MS;
+    this._paint(this._currentWall());
+  }
+
+  _pinchMove() {
+    const [a, b] = [...this._ptrs.values()];
+    const r = this._track.getBoundingClientRect();
+    const p = this._pinch;
+    const span = zoomSpan(p.span0, p.d0 / Math.max(Math.abs(a - b), 20));
+    // The time first between the fingers stays between them (and follows them sideways).
+    this._setView(viewAround(p.t, ((a + b) / 2 - r.left) / r.width, span));
+  }
+
+  _endPinch() {
+    prefs.set("span", Math.round(this._span));
+    this._loadTimeline();
+  }
+
+  _wheelTimeline(e) {
+    e.preventDefault();
+    const r = this._track.getBoundingClientRect();
+    const { start, end } = this._view;
+    const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? r.width : 1; // lines / pages to pixels
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      const shift = ((e.deltaX * px) / r.width) * (end - start);
+      this._setView({ start: start + shift, end: end + shift });
+    } else {
+      const frac = (e.clientX - r.left) / r.width;
+      this._setView(viewAround(this._timeAt(e), frac, zoomSpan(end - start, Math.exp(e.deltaY * px * 0.002))));
+    }
+    clearTimeout(this._wheelTimer);
+    this._wheelTimer = setTimeout(() => {
+      prefs.set("span", Math.round(this._span));
+      this._loadTimeline();
+    }, 250);
+  }
+
+  /** Show this view (its width is the span from now on), not past now; fetch now and then while it moves. */
+  _setView({ start, end }) {
+    this._span = end - start;
+    const to = Math.min(end, this._liveEnd());
+    this._view = { start: to - this._span, end: to };
+    this._followPausedUntil = Date.now() + FOLLOW_PAUSE_MS;
+    this._markSpan();
+    if (Date.now() - (this._grabLoadAt ?? 0) > 500) {
+      this._grabLoadAt = Date.now();
+      this._loadTimeline();
+    } else this._drawTimeline();
   }
 
   /** Move the view by `spans` of its width (not past now). */
@@ -3978,6 +4062,7 @@ class SSTimelineCard extends HTMLElement {
     this._lastEvent = null;
     this._lastMotion = run[0];
     this._goTo(run[0] - 3);
+    this._say(`Motion at ${fmtTime(run[0])}`);
     this._stageIntoView();
   }
 

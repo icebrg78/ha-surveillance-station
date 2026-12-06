@@ -57,10 +57,15 @@ viewer's choice is remembered in the browser and wins over the options.
   events, show it. Timeline spans: 15 min to 7 days. Watching live, the
   timeline scrolls with the present (held still while the pointer is on it,
   and for 15 s after a pan).
-- **Scrub or pan the timeline**: drag on it to scrub, and release to play from
-  there. Press and hold it still for a moment (touch or mouse) and the
-  timeline grabs: dragging then moves the whole view back and forth, the time
-  under the finger staying under it, and nothing is sought on release.
+- **Move, zoom or scrub the timeline**: drag it sideways to move it back and
+  forth (the time under the finger stays under it), and a tap plays from
+  there (on a bookmark pin, opens that event). Pinch it with two fingers to
+  zoom in or out about the point between them (5 min to 7 days across; the
+  span buttons are the usual stops, none is lit between them); with a mouse,
+  the wheel over it zooms about the pointer and a touchpad's sideways swipe
+  moves it. Press and hold it still for a moment, then drag, to scrub: the
+  playhead follows, and the release plays from there. The span chosen is
+  remembered per browser.
 - **Camera chips** sit in one row that scrolls sideways: swipe it, drag it
   with the mouse, or use the mouse wheel over it.
 - **Swipe the grid**: a quick swipe left or right on the video (or a mouse
@@ -78,7 +83,7 @@ viewer's choice is remembered in the browser and wins over the options.
   chosen (not a search's results). They step through the **motion marks**
   too: whichever is nearer, the next bookmark or the start of the next orange
   mark of the cameras shown (marks less than 15 s apart count as one), plays
-  from 3 s before it. Marks are looked for up to a day away from the
+  from 3 s before it, and the card says "Motion at <time>". Marks are looked for up to a day away from the
   playhead, and are as coarse as SS gives them for a 2 h window (8 s). With
   none that near and no bookmark, the card says there is none.
 - **Presets**: the row above the camera chips holds named sets of cameras.

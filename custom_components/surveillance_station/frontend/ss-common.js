@@ -495,3 +495,22 @@ export function presetIndex(presets, name) {
   const want = name.trim().toLowerCase();
   return presets.findIndex((p) => p.name.toLowerCase() === want);
 }
+
+// ---- timeline zoom (ICEPRO-ZOOM) -------------------------------------------
+
+export const MIN_SPAN = 300; // 5 min across the timeline
+export const MAX_SPAN = 7 * 24 * 3600;
+
+export const clampSpan = (span) => Math.min(Math.max(span, MIN_SPAN), MAX_SPAN);
+
+/**
+ * The view `span` s wide with time `t` at `frac` (0 left .. 1 right) of it:
+ * zooming about a point keeps that point's time under it.
+ */
+export function viewAround(t, frac, span) {
+  const start = t - frac * span;
+  return { start, end: start + span };
+}
+
+/** Pinch / wheel: the span after scaling it by `factor` (> 1 wider), within the limits. */
+export const zoomSpan = (span, factor) => clampSpan(span * factor);

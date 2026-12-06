@@ -6,7 +6,7 @@ import { afterEach, describe, test } from "node:test";
 import {
   audioCodecOf, codecOf, esc, findBox, hour12Of, kindTest, labelAttrs, liveViewEnd, prefsFor, readStreamMsg, setSliderValue, setVeil,
   sliderKey, snapshotName, snapshotLayout, ticksOf, veilHtml, fillText, kindLabel, muteDurations, muteEnds, serverZone, muteGroups, muteSwitchIds, muteText, partlyMuted,
-  joinRuns, stepRun, sameSet, withPreset, presetIndex,
+  joinRuns, stepRun, sameSet, withPreset, presetIndex, clampSpan, viewAround, zoomSpan, MIN_SPAN, MAX_SPAN,
 } from "../../custom_components/surveillance_station/frontend/ss-common.js";
 
 // ---- MP4 boxes -----------------------------------------------------------------
@@ -635,5 +635,24 @@ describe("presets", () => {
     assert.notEqual(added[2].camera_ids, shown); // a copy
     assert.deepEqual(withPreset(presets, "gates", [9]), [{ name: "gates", camera_ids: [9] }, presets[1]]);
     assert.equal(presets.length, 2); // untouched
+  });
+});
+
+describe("timeline zoom", () => {
+  test("clampSpan keeps the span between 5 min and 7 days", () => {
+    assert.equal(clampSpan(10), MIN_SPAN);
+    assert.equal(clampSpan(1e9), MAX_SPAN);
+    assert.equal(clampSpan(5000), 5000);
+  });
+  test("viewAround keeps the anchor time at its place", () => {
+    assert.deepEqual(viewAround(1000, 0.25, 400), { start: 900, end: 1300 });
+    assert.deepEqual(viewAround(1000, 0, 400), { start: 1000, end: 1400 });
+    assert.deepEqual(viewAround(1000, 1, 400), { start: 600, end: 1000 });
+  });
+  test("zoomSpan scales within the limits", () => {
+    assert.equal(zoomSpan(3600, 0.5), 1800);
+    assert.equal(zoomSpan(3600, 2), 7200);
+    assert.equal(zoomSpan(400, 0.1), MIN_SPAN);
+    assert.equal(zoomSpan(MAX_SPAN, 3), MAX_SPAN);
   });
 });
